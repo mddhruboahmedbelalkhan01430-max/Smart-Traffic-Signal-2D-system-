@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Smart Traffic Signal 2D — Advanced 2.0</title>
+<style>
+:root{--bg:#101827;--panel:#1e2d43;--text:#f3f7ff;--muted:#b9c8da;--yellow:#ffd42a;--green:#18a65b;--red:#e83e4d;--blue:#2867e8}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:Arial,Helvetica,sans-serif;padding:12px;transition:.25s}
+body.day{--bg:#e8eef5;--panel:#fff;--text:#142238;--muted:#52647a}
+.wrap{max-width:760px;margin:auto}.top{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.stat,.passed,.pill{background:var(--panel);border:1px solid #40516a;border-radius:22px;text-align:center;padding:12px}
+.stat span{display:block;font-size:clamp(17px,5vw,28px)}.stat b,.passed b{display:block;color:var(--yellow);font-size:clamp(25px,7vw,40px);margin-top:5px}
+.passed{margin:12px 0;font-size:clamp(20px,5vw,30px)}.passed b{font-size:clamp(25px,7vw,40px)}
+#game{display:block;width:100%;height:auto;border:4px solid #52647a;border-radius:28px;background:#286e49;touch-action:manipulation}
+.legend{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.pill{padding:9px 14px;font-size:clamp(15px,4vw,22px);border:0}
+.controls{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:14px 0}
+button{border:0;border-radius:22px;padding:17px 9px;font-size:clamp(16px,4.3vw,24px);font-weight:700;cursor:pointer;color:white;min-height:76px}
+button:active{transform:scale(.98)}.ns{background:#13864f}.ew{background:#2867e8}.start{background:#e6a018;color:#182033}.restart{background:#46566c}.tools{display:grid;grid-template-columns:repeat(2,1fr);gap:9px;margin:10px 0}
+.tools button{min-height:48px;padding:10px;font-size:16px;background:#33445b}
+.tools button.active{outline:3px solid var(--yellow)}.status{text-align:center;color:var(--muted);font-size:14px;min-height:22px;margin:8px}
+h2{text-align:center;color:var(--yellow);font-size:22px}.help{background:var(--panel);border-radius:18px;padding:14px;line-height:1.5;color:var(--muted);margin-top:12px}
+@media(max-width:390px){body{padding:8px}.stat{padding:9px}.controls{gap:8px}.controls button{padding:12px 5px}.tools{gap:7px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div class="stat"><span>SCORE</span><b id="score">0</b></div>
+    <div class="stat"><span>LIVES</span><b id="lives">3</b></div>
+    <div class="stat"><span>LEVEL</span><b id="level">1</b></div>
+  </div>
+  <div class="passed">PASSED <b id="passed">0</b><div style="font-size:15px;color:var(--muted);margin-top:6px">TIME: <span id="timer">00:00</span> &nbsp; BEST: <span id="best">0</span></div></div>
+  <canvas id="game" width="660" height="460" aria-label="Four way traffic junction game"></canvas>
+  <div class="legend">
+    <div class="pill">🟢 Green = cars move</div><div class="pill">🟡 Yellow = switching</div><div class="pill">🔴 Red = cars stop</div>
+  </div>
+  <div class="controls">
+    <button class="ns" id="northSouth">🟢 Give GREEN:<br>NORTH ↕ SOUTH</button>
+    <button class="ew" id="eastWest">🔴 Give GREEN:<br>EAST ↔ WEST</button>
+  </div>
+  <div class="tools">
+    <button class="start" id="start">▶ START GAME</button>
+    <button class="restart" id="restart">↻ RESTART</button>
+    <button id="pause">Ⅱ PAUSE</button>
+    <button id="auto">AUTO: OFF</button>
+    <button id="sound">🔊 SOUND: ON</button>
+    <button id="theme">🌙 NIGHT MODE</button>
+  </div>
+  <div class="status" id="status">Press START GAME to begin. Keep traffic flowing safely!</div>
+  <div class="help"><b>How to play</b><br>
+  • Give GREEN to only one crossing direction at a time.<br>
+  • Switch between NORTH–SOUTH and EAST–WEST to let cars pass.<br>
+  • Avoid collisions; a crash costs one life. Ambulances (🚑) earn bonus points when they pass.<br>
+  • AUTO mode changes the signal for you. Pause, restart, sound and day/night controls are available.
+  </div>
+  <h2>🚦 SMART TRAFFIC SIGNAL — ADVANCED 2.0</h2>
+</div>
+<script>
+(()=>{
+const canvas=document.getElementById('game'),ctx=canvas.getContext('2d');
+const $=id=>document.getElementById(id);
+let score=0,lives=3,passed=0,level=1,running=false,paused=false,auto=false,sound=true,night=true;
+let green='NS',yellowUntil=0,lastSwitch=0,lastSpawn=0,lastTime=0,vehicles=[],raf=0,gameOver=false;
+let audioCtx=null, best=Number(localStorage.getItem('sts_best')||0), startedAt=0, elapsed=0;
+const W=660,H=460,CX=330,CY=230,roadL=240,roadR=420,roadT=140,roadB=320;
+function beep(freq=650,dur=.08){if(!sound)return;try{audioCtx=audioCtx||new (window.AudioContext||window.webkitAudioContext)();let o=audioCtx.createOscillator(),g=audioCtx.createGain();o.frequency.value=freq;g.gain.value=.035;o.connect(g);g.connect(audioCtx.destination);o.start();g.gain.exponentialRampToValueAtTime(.001,audioCtx.currentTime+dur);o.stop(audioCtx.currentTime+dur)}catch(e){}}
+function updateUI(){$('score').textContent=score;$('lives').textContent=lives;$('level').textContent=level;$('passed').textContent=passed;$('best').textContent=best;
+$('northSouth').innerHTML=(green==='NS'?'🟢':'🔴')+' Give GREEN:<br>NORTH ↕ SOUTH';
+$('eastWest').innerHTML=(green==='EW'?'🟢':'🔴')+' Give GREEN:<br>EAST ↔ WEST';
+$('auto').textContent='AUTO: '+(auto?'ON':'OFF');$('auto').classList.toggle('active',auto);
+$('sound').textContent='🔊 SOUND: '+(sound?'ON':'OFF');$('theme').textContent=night?'☀️ DAY MODE':'🌙 NIGHT MODE';
+}
+function setGreen(dir){if(!running||paused||gameOver)return;if(green!==dir){green=dir;yellowUntil=performance.now()+450;beep(520);$('status').textContent=dir==='NS'?'North–South traffic has GREEN.':'East–West traffic has GREEN.';updateUI()}}
+function spawn(){let dir=['N','S','E','W'][Math.floor(Math.random()*4)],amb=Math.random()<.085;
+let v={dir,amb,done:false,speed:(amb?1.35:1.1)+Math.random()*.45+level*.055,color:amb?'#f5f5f5':['#2787f5','#e7b12e','#b65be8','#27b879','#ef6b5e'][Math.floor(Math.random()*5)],x:0,y:0,w:amb?26:20,h:amb?36:28};
+if(dir==='N'){v.x=300;v.y=-35}else if(dir==='S'){v.x=360;v.y=H+35}else if(dir==='W'){v.x=-35;v.y=200}else{v.x=W+35;v.y=260}
+vehicles.push(v)}
+function drawRoad(){ctx.fillStyle=night?'#286e49':'#6ebc78';ctx.fillRect(0,0,W,H);
+ctx.fillStyle=night?'#343d4d':'#596575';ctx.fillRect(roadL,0,180,H);ctx.fillRect(0,roadT, W,180);
+ctx.fillStyle=night?'#111827':'#dce3e9';ctx.fillRect(roadL-3,roadT-3,186,186);
+ctx.fillStyle=night?'#343d4d':'#596575';ctx.fillRect(roadL+3,roadT+3,174,174);
+ctx.strokeStyle='#e7edf4';ctx.lineWidth=3;ctx.setLineDash([15,13]);
+ctx.beginPath();ctx.moveTo(330,0);ctx.lineTo(330,140);ctx.moveTo(330,320);ctx.lineTo(330,460);ctx.moveTo(0,230);ctx.lineTo(240,230);ctx.moveTo(420,230);ctx.lineTo(660,230);ctx.stroke();ctx.setLineDash([]);
+ctx.fillStyle='#f1f4f7';for(let i=0;i<8;i++){ctx.fillRect(243+i*24,128,15,8);ctx.fillRect(243+i*24,324,15,8);ctx.fillRect(228,143+i*23,8,14);ctx.fillRect(424,143+i*23,8,14)}
+ctx.fillStyle='#dce7f2';ctx.font='bold 13px Arial';ctx.textAlign='center';ctx.fillText('NORTH',330,22);ctx.fillText('SOUTH',330,448);ctx.fillText('WEST',38,228);ctx.fillText('EAST',622,228);
+}
+function drawLights(){function lamp(x,y,active){ctx.fillStyle='#17212e';ctx.fillRect(x,y,25,62);['#e83e4d','#f3c342','#16b96b'].forEach((c,i)=>{ctx.beginPath();ctx.fillStyle=(active===i)?c:'#394454';ctx.arc(x+12,y+12+i*19,7,0,Math.PI*2);ctx.fill()})}
+lamp(210,200,green==='EW'?2:0);lamp(425,200,green==='EW'?2:0);
+ctx.fillStyle='#fff';ctx.font='bold 10px Arial';ctx.textAlign='center';ctx.fillText(green==='NS'?'N/S GREEN':'N/S RED',330,122);ctx.fillText(green==='EW'?'E/W GREEN':'E/W RED',330,342)}
+function drawVehicle(v){ctx.save();ctx.translate(v.x,v.y);ctx.fillStyle=v.color;
+if(v.dir==='N'||v.dir==='S'){ctx.fillRect(-9,-15,18,30);ctx.fillStyle='#9ed8ff';ctx.fillRect(-6,-10,12,7);ctx.fillStyle='#111';ctx.fillRect(-11,-10,3,8);ctx.fillRect(8,5,3,8)}
+else{ctx.fillRect(-15,-9,30,18);ctx.fillStyle='#9ed8ff';ctx.fillRect(5,-6,7,12);ctx.fillStyle='#111';ctx.fillRect(-10,-11,8,3);ctx.fillRect(4,8,8,3)}
+if(v.amb){ctx.fillStyle='#e33';ctx.fillRect(-5,-3,10,6);ctx.fillStyle='#fff';ctx.font='bold 12px Arial';ctx.textAlign='center';ctx.fillText('+',0,5)}
+ctx.restore()}
+function step(t){if(!running||paused)return;let dt=Math.min((t-lastTime)/16.67||1,2);lastTime=t;elapsed=Math.floor((t-startedAt)/1000);$('timer').textContent=String(Math.floor(elapsed/60)).padStart(2,'0')+':'+String(elapsed%60).padStart(2,'0');
+if(auto&&t-lastSwitch>5200){green=green==='NS'?'EW':'NS';lastSwitch=t;beep(500);updateUI()}
+if(t-lastSpawn>Math.max(620,1500-level*85)){spawn();lastSpawn=t}
+let center=330;
+for(let v of vehicles){let allowed=(v.dir==='N'||v.dir==='S')?green==='NS':green==='EW';
+let stop=(v.dir==='N'&&v.y<128)||(v.dir==='S'&&v.y>332)||(v.dir==='W'&&v.x<228)||(v.dir==='E'&&v.x>432);
+let move=allowed||!stop;
+if(v.dir==='N'&&move)v.y+=v.speed*dt;
+if(v.dir==='S'&&move)v.y-=v.speed*dt;
+if(v.dir==='W'&&move)v.x+=v.speed*dt;
+if(v.dir==='E'&&move)v.x-=v.speed*dt;
+if(!v.done&&((v.dir==='N'&&v.y>H+25)||(v.dir==='S'&&v.y<-25)||(v.dir==='W'&&v.x>W+25)||(v.dir==='E'&&v.x<-25))){v.done=true;passed++;score+=v.amb?30:10;level=1+Math.floor(score/100);if(score>best){best=score;localStorage.setItem('sts_best',String(best))}beep(v.amb?900:700);updateUI()}
+}
+vehicles=vehicles.filter(v=>!v.done);
+for(let i=0;i<vehicles.length;i++)for(let j=i+1;j<vehicles.length;j++){let a=vehicles[i],b=vehicles[j];if(((a.dir==='N'||a.dir==='S')!==(b.dir==='N'||b.dir==='S')) && a.x>240&&a.x<420&&b.x>240&&b.x<420&&a.y>140&&a.y<320&&b.y>140&&b.y<320&&Math.abs(a.x-b.x)<22&&Math.abs(a.y-b.y)<28){a.done=true;b.done=true;lives--;beep(180,.2);if(lives<=0){running=false;gameOver=true;$('status').textContent='GAME OVER — press RESTART to play again.'}else{$('status').textContent='⚠ Collision! Life lost. Drive carefully.'}updateUI()}}
+draw();raf=requestAnimationFrame(step)}
+function draw(){drawRoad();drawLights();vehicles.forEach(drawVehicle)}
+function start(){if(gameOver)reset();running=true;paused=false;lastTime=performance.now();if(!startedAt||elapsed===0)startedAt=lastTime;else startedAt=lastTime-elapsed*1000;lastSpawn=lastTime;lastSwitch=lastTime;$('status').textContent='Game running — control the signals safely!';$('pause').textContent='Ⅱ PAUSE';cancelAnimationFrame(raf);raf=requestAnimationFrame(step)}
+function reset(){score=0;lives=3;passed=0;level=1;vehicles=[];green='NS';gameOver=false;paused=false;running=false;startedAt=0;elapsed=0;$('timer').textContent='00:00';updateUI();draw();$('status').textContent='Game reset. Press START GAME.'}
+$('start').onclick=start;
+$('restart').onclick=()=>{reset();start()};
+$('pause').onclick=()=>{if(!running)return;paused=!paused;$('pause').textContent=paused?'▶ RESUME':'Ⅱ PAUSE';$('status').textContent=paused?'Game paused.':'Game resumed.';if(!paused){lastTime=performance.now();raf=requestAnimationFrame(step)}else cancelAnimationFrame(raf)};
+$('northSouth').onclick=()=>setGreen('NS');$('eastWest').onclick=()=>setGreen('EW');
+$('auto').onclick=()=>{auto=!auto;lastSwitch=performance.now();updateUI()};
+$('sound').onclick=()=>{sound=!sound;updateUI();if(sound)beep()};
+$('theme').onclick=()=>{night=!night;document.body.classList.toggle('day',!night);updateUI();draw()};
+updateUI();draw();
+})();
+</script>
+</body></html>
